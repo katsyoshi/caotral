@@ -424,7 +424,7 @@ module Caotral
           hash = Caotral::Binary::ELF::Section::Hash.new(nchain: dynsym.body.size)
           hash.bucket[0] = num2bytes(1, 4) if dynsym.body.size > 1
           dynsym.body.each_with_index do |sym, i|
-            next if i == 0
+            next if i == 0 || i == (dynsym.body.size - 1)
             hash.chain[i] = num2bytes(i + 1, 4)
           end
           hash_section.body = hash
