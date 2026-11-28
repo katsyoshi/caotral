@@ -19,8 +19,11 @@ module Caotral
         finalize_plt_relocations!
         finalize_text_relocations!
         finalize_relative_relocations!
-        finalize_dynamic_sections! if dynamic?
-        finalize_shared_sections! if dynamic? && plt
+        if dynamic?
+          finalize_dynamic_sections! 
+          finalize_shared_sections! if plt
+          finalize_got_sections! if got
+        end
         finalize_section_headers!
         @elf
       end
@@ -137,6 +140,17 @@ module Caotral
         rest.each_with_index { |entry, i| entry.replace([plt_addr + 22 + 16 * i].pack("Q<").bytes) }
       end
 
+      def finalize_got_sections!
+        pending_got_relocations.each do |pending|
+          relocation = pending[:relocation]
+          info = (dynsym.index_by_name_offset(pending[:name_offset]) << 32) | REL_TYPES[:AMD64_GLOB_DAT]
+          relocation.set!(
+            offset: got.header.addr + pending[:slot_offset],
+            info:,
+          )
+        end
+      end
+
       def finalize_section_headers!
         symtabndx = @elf.sections.index { |s| s.section_name == ".symtab" }
         names = shstrtab.body
@@ -196,8 +210,11 @@ module Caotral
       def dynamic = @dynamic ||= @elf.find_by_name(".dynamic")
       def rela_dyn = @rela_dyn ||= @elf.find_by_name(".rela.dyn")
       def shstrtab = @shstrtab ||= @elf.find_by_name(".shstrtab")
+      def got = @got ||= @elf.find_by_name(".got")
       def pending_text_relocations = @pending_text_relocations ||= @metadata.fetch(:pending_text_relocations, [])
       def pending_relative_relocations = @pending_relative_relocations ||= @metadata.fetch(:pending_relative_relocations, [])
+      def pending_got_relocations = @pendig_got_relocations ||= @metadata.fetch(:pending_got_relocations, [])
+      def got_offsets = @got_offsets ||= @metadata.fetch(:got_offsets, {})
       def got_plt_offsets = @got_plt_offsets ||= @metadata.fetch(:got_plt_offsets, {})
       def dynamic? = (@shared || @pie)
     end

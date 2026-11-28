@@ -13,16 +13,13 @@ module Caotral
       BIND_BY_VALUE = SYMTAB_BIND.invert.freeze
       RELOCATION_SECTION_NAMES = [".rela.text", ".rel.text", ".rela.data", ".rel.data"].freeze
       ALLOW_RELOCATION_TYPES = [REL_TYPES[:AMD64_PC32], REL_TYPES[:AMD64_PLT32],].freeze
+      GOT_RELOCATION_TYPES = [REL_TYPES[:AMD64_REX_GOTPCRELX], REL_TYPES[:AMD64_GOTPCREL],].freeze
       GENERATED_SECTION_NAMES = [".text", ".data", ".strtab", ".symtab", ".shstrtab", /\.rela?\./, ".dynstr", ".dynsym", ".dynamic", ".interp", ".rela.dyn", ".plt", ".got.plt"].freeze
       SHT = Caotral::Binary::ELF::SectionHeader::SHT
       SHF = Caotral::Binary::ELF::SectionHeader::SHF
       SectionDynamic = Caotral::Binary::ELF::Section::Dynamic
       SymbolTableMethods = Caotral::Binary::ELF::SymbolTable
-      UNSUPPORTED_REL_TYPES = [
-        REL_TYPES[:AMD64_GOTPCREL],
-        REL_TYPES[:AMD64_GOTPCRELX],
-        REL_TYPES[:AMD64_REX_GOTPCRELX],
-      ].freeze
+      UNSUPPORTED_REL_TYPES = [REL_TYPES[:AMD64_GOTPCRELX],].freeze
       REJECT_DYNAMIC_TAGS = [
         DYNAMIC_TAGS[:PLTRELSZ],
         DYNAMIC_TAGS[:PLTREL],
@@ -74,6 +71,12 @@ module Caotral
           section_name: ".plt",
           header: Caotral::Binary::ELF::SectionHeader.new
                     .set!(type: SHT[:progbits], flags: SHF[:ALLOC] | SHF[:EXECINSTR], addralign: 16)
+        )
+        got_section = Caotral::Binary::ELF::Section.new(
+          body: [],
+          section_name: ".got",
+          header: Caotral::Binary::ELF::SectionHeader.new
+                    .set!(type: SHT[:progbits], flags: SHF[:ALLOC] | SHF[:WRITE], addralign: 8)
         )
         got_plt_section = Caotral::Binary::ELF::Section.new(
           body: [[0] * 8, [0] * 8, [0] * 8],
@@ -130,6 +133,7 @@ module Caotral
         rel_sections = []
         rel_texts = []
         pending_relative_relocations = []
+        pending_got_relocations = []
         dynamic_symbol_pairs = []
         elf.header = elf_obj.header.dup
         strtab_names = []
@@ -137,6 +141,7 @@ module Caotral
         rodata_offsets = {}
         bss_offsets = {}
         data_offsets = {}
+        got_offsets = {}
         got_plt_offsets = {}
         text_offset = 0
         rodata_offset = 0
@@ -279,6 +284,37 @@ module Caotral
                     plt_section.body << pltx
                   end
                 end
+              elsif GOT_RELOCATION_TYPES.include?(rel.type)
+                unless dynamic?
+                  raise Caotral::Binary::ELF::Error, "relocation #{rel.type_name} requires dynamic output"
+                end
+
+                slot_offset = got_section.body.size * 8
+                got_offsets[sym] = slot_offset
+                got_section.body << ([0] * 8)
+
+                glob_dat = Caotral::Binary::ELF::Section::Rel.new.set!(
+                  offset: slot_offset,
+                  info: (0 << 32) | REL_TYPES[:AMD64_GLOB_DAT],
+                  addend: 0
+                )
+
+                rela_dyn_section.body << glob_dat
+                symbol = symtab_section.body[sym]
+                name = symbol.name_string
+                name_offset = dynstr.body.offset_of(name)
+                if name_offset.nil?
+                  dynstr.body.names += name + "\0"
+                  name_offset = dynstr.body.offset_of(name)
+                end
+                unless dynsym.index_by_name_offset(name_offset)
+                  dynsym.body<< Caotral::Binary::ELF::Section::Symtab.new.set!(
+                    name: name_offset,
+                    info: symbol.info,
+                  )
+                end
+
+                pending_got_relocations << { relocation: glob_dat, slot_offset:, symbol:, name_offset: }
               elsif UNSUPPORTED_REL_TYPES.include?(rel.type)
                 raise Caotral::Binary::ELF::Error, "unsupported relocation type: #{rel.type_name}"
               end
@@ -331,6 +367,7 @@ module Caotral
         if dynamic?
           sections << plt_section
           sections << got_plt_section
+          sections << got_section unless got_section.body.empty?
         end
         text_index = sections.index(text_section)
         symtab_section.body.each do |sym|
@@ -480,9 +517,11 @@ module Caotral
         sections = sections.reject { |section| RELOCATION_SECTION_NAMES.any? { |name| name === section.section_name.to_s } } if @executable
         sections.each { |section| elf.sections << section }
 
+        @linker_metadata[:got_offsets] = got_offsets
         @linker_metadata[:got_plt_offsets] = got_plt_offsets
         @linker_metadata[:pending_text_relocations] = rel_texts
         @linker_metadata[:pending_relative_relocations] = pending_relative_relocations
+        @linker_metadata[:pending_got_relocations] = pending_got_relocations
 
         elf
       end
