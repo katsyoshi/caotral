@@ -6,7 +6,9 @@ module Caotral
   class Linker
     class Finalizer
       REL_TYPES = Caotral::Binary::ELF::Section::Rel::TYPES.freeze
-      ALLOW_RELOCATION_TYPES = [REL_TYPES[:AMD64_PC32], REL_TYPES[:AMD64_PLT32]].freeze
+      ALLOW_RELOCATION_TYPES = [REL_TYPES[:AMD64_PC32], REL_TYPES[:AMD64_PLT32],].freeze
+      ALLOW_GOT_RELOCATION_TYPES = [REL_TYPES[:AMD64_GOTPCREL], REL_TYPES[:AMD64_REX_GOTPCRELX]].freeze
+      ALLOW_TYPES = ALLOW_RELOCATION_TYPES + ALLOW_GOT_RELOCATION_TYPES
       DYNAMIC_TABLES = Caotral::Binary::ELF::Section::Dynamic::TAG_TYPES
 
       def initialize(elf:, metadata:, shared:, executable:, pie:, debug:)
@@ -57,14 +59,18 @@ module Caotral
           vaddr = target.header.addr
           rels.each do |rel|
             rel.body.each do |entry|
-              next unless ALLOW_RELOCATION_TYPES.include?(entry.type)
-              sym = symtab_body[entry.sym]
+              etype = entry.type
+              next unless ALLOW_TYPES.include?(etype)
+              esym = entry.sym
+              sym = symtab_body[esym]
               next if sym.nil?
               target_addr = target == text ? vaddr : target.header.addr
               sym_offset = entry.offset
               sym_addend = entry.addend? ? entry.addend : bytes[sym_offset, 4].unpack1("l<")
-              sym_addr = if sym.shndx == 0
-                           plt.header.addr + 16 * (((got_plt_offsets[entry.sym] - 24) / 8) + 1)
+              sym_addr = if ALLOW_GOT_RELOCATION_TYPES.include?(etype)
+                           got.header.addr + got_offsets.fetch(esym)
+                         elsif sym.shndx == 0
+                           plt.header.addr + 16 * (((got_plt_offsets[esym] - 24) / 8) + 1)
                          elsif sym.shndx >= 0xff00
                            sym.value
                          else

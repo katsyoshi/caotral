@@ -1,7 +1,10 @@
 require_relative "../../../test_suite"
 
 class Caotral::Linker::GOTPCRelTest < Test::Unit::TestCase
-  include CommonSetupHelper
+  include TestProcessHelper
+
+  def setup = setup_ruby_box
+  def teardown = teardown_native_binary
 
   def test_raise_error_for_unsupported_gotpcrel
     @generated.concat(["libtmp.so", "libtmp.so.o"])
@@ -16,9 +19,9 @@ class Caotral::Linker::GOTPCRelTest < Test::Unit::TestCase
 
   def test_gotpcrel
     input = "./sample/klass.rb"
-    asm = "libklass.s"
-    obj = "libklass.o"
-    output = "libklass.so"
+    asm = "./libklass.s"
+    obj = "./libklass.o"
+    output = "./libklass.so"
     @generated = [asm, obj, output]
 
     Caotral::Compiler.compile!(input:, output: asm, shared: true)
@@ -29,5 +32,13 @@ class Caotral::Linker::GOTPCRelTest < Test::Unit::TestCase
     elf = Caotral::Binary::ELF::Reader.read!(input: output)
 
     got = elf.find_by_name(".got")
+    assert_equal(8, got.body.bytesize)
+    assert_equal([0] * 8, got.body.unpack("C*"))
+
+    box = Ruby::Box.new
+    box.require output
+    k = box::Klass.new
+    v = Object.new
+    assert_same(v, k.identity(v))
   end
 end

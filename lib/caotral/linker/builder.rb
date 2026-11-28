@@ -289,32 +289,36 @@ module Caotral
                   raise Caotral::Binary::ELF::Error, "relocation #{rel.type_name} requires dynamic output"
                 end
 
-                slot_offset = got_section.body.size * 8
-                got_offsets[sym] = slot_offset
-                got_section.body << ([0] * 8)
+                first_insertion = !got_offsets.key?(sym)
+                if first_insertion
+                  slot_offset = got_section.body.size * 8
+                  got_offsets[sym] = slot_offset
+                  got_section.body << ([0] * 8)
 
-                glob_dat = Caotral::Binary::ELF::Section::Rel.new.set!(
-                  offset: slot_offset,
-                  info: (0 << 32) | REL_TYPES[:AMD64_GLOB_DAT],
-                  addend: 0
-                )
-
-                rela_dyn_section.body << glob_dat
-                symbol = symtab_section.body[sym]
-                name = symbol.name_string
-                name_offset = dynstr.body.offset_of(name)
-                if name_offset.nil?
-                  dynstr.body.names += name + "\0"
-                  name_offset = dynstr.body.offset_of(name)
-                end
-                unless dynsym.index_by_name_offset(name_offset)
-                  dynsym.body<< Caotral::Binary::ELF::Section::Symtab.new.set!(
-                    name: name_offset,
-                    info: symbol.info,
+                  glob_dat = Caotral::Binary::ELF::Section::Rel.new.set!(
+                    offset: slot_offset,
+                    info: (0 << 32) | REL_TYPES[:AMD64_GLOB_DAT],
+                    addend: 0
                   )
-                end
 
-                pending_got_relocations << { relocation: glob_dat, slot_offset:, symbol:, name_offset: }
+                  rela_dyn_section.body << glob_dat
+
+                  symbol = symtab_section.body[sym]
+                  name = symbol.name_string
+                  name_offset = dynstr.body.offset_of(name)
+                  if name_offset.nil?
+                    dynstr.body.names += name + "\0"
+                    name_offset = dynstr.body.offset_of(name)
+                  end
+                  unless dynsym.index_by_name_offset(name_offset)
+                    dynsym.body<< Caotral::Binary::ELF::Section::Symtab.new.set!(
+                      name: name_offset,
+                      info: symbol.info,
+                    )
+                  end
+
+                  pending_got_relocations << { relocation: glob_dat, slot_offset:, symbol:, name_offset: }
+                end
               elsif UNSUPPORTED_REL_TYPES.include?(rel.type)
                 raise Caotral::Binary::ELF::Error, "unsupported relocation type: #{rel.type_name}"
               end
@@ -421,7 +425,7 @@ module Caotral
           hash.bucket[0] = num2bytes(1, 4) if dynsym.body.size > 1
           dynsym.body.each_with_index do |sym, i|
             next if i == 0
-            hash.chain[i] = num2bytes(0, 4)
+            hash.chain[i] = num2bytes(i + 1, 4)
           end
           hash_section.body = hash
           textrel = rela_dyn_section.body.any? { |rel| rel.type == REL_TYPES[:AMD64_RELATIVE] }
@@ -478,10 +482,8 @@ module Caotral
           defined_global_index[sym.name_string] ||= index
         end
 
-        got_plt_offsets = got_plt_offsets.each_with_object({}) do |(old_index, offset), offsets|
-          new_index = sym_index_map[old_index]
-          offsets[new_index] = offset unless new_index.nil?
-        end
+        got_plt_offsets = reassign_offset_index(got_plt_offsets, sym_index_map)
+        got_offsets = reassign_offset_index(got_offsets, sym_index_map)
 
         rela_plt_section.body.each do |rel|
           new_index = sym_index_map[rel.sym]
@@ -642,6 +644,13 @@ module Caotral
 
         dynamic_section.header.set!(type: SHT[:dynamic], flags: SHF[:ALLOC] | SHF[:WRITE], addralign: 8, entsize: 16)
         dynamic_section
+      end
+
+      def reassign_offset_index(old, sym_index_map)
+        old.each_with_object({}) do |(old_index, offset), offsets|
+          new_index = sym_index_map[old_index]
+          offsets[new_index] = offset unless new_index.nil?
+        end
       end
 
       def ref_index(sections, section_name)
