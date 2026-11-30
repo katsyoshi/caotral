@@ -386,6 +386,7 @@ module Caotral
         sym_indexes = {}
         symtab_section.body.each_with_index { |sym, index| sym_indexes[sym.object_id] = index }
         sym_index_map = old_syms.each_with_index.to_h { |sym, index| [index, sym_indexes[sym.object_id]] }
+
         local_count = symtab_section.body.count { |sym| (sym.info >> 4) == SYMTAB_BIND[:locals] }
 
         symtab_section.header.set!(
@@ -484,7 +485,10 @@ module Caotral
 
         got_plt_offsets = reassign_offset_index(got_plt_offsets, sym_index_map)
         got_offsets = reassign_offset_index(got_offsets, sym_index_map)
-
+        got_offsets = got_offsets.transform_keys do |idx|
+          sym = symtab_section.body.fetch(idx)
+          sym.shndx == 0 ? defined_global_index.fetch(sym.name_string, idx) : idx
+        end
         rela_plt_section.body.each do |rel|
           new_index = sym_index_map[rel.sym]
           next if new_index.nil?
