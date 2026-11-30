@@ -6,7 +6,9 @@ module Caotral
   class Linker
     class Finalizer
       REL_TYPES = Caotral::Binary::ELF::Section::Rel::TYPES.freeze
-      ALLOW_RELOCATION_TYPES = [REL_TYPES[:AMD64_PC32], REL_TYPES[:AMD64_PLT32]].freeze
+      ALLOW_RELOCATION_TYPES = [REL_TYPES[:AMD64_PC32], REL_TYPES[:AMD64_PLT32],].freeze
+      ALLOW_GOT_RELOCATION_TYPES = [REL_TYPES[:AMD64_GOTPCREL], REL_TYPES[:AMD64_REX_GOTPCRELX]].freeze
+      ALLOW_TYPES = ALLOW_RELOCATION_TYPES + ALLOW_GOT_RELOCATION_TYPES
       DYNAMIC_TABLES = Caotral::Binary::ELF::Section::Dynamic::TAG_TYPES
 
       def initialize(elf:, metadata:, shared:, executable:, pie:, debug:)
@@ -19,8 +21,11 @@ module Caotral
         finalize_plt_relocations!
         finalize_text_relocations!
         finalize_relative_relocations!
-        finalize_dynamic_sections! if dynamic?
-        finalize_shared_sections! if dynamic? && plt
+        if dynamic?
+          finalize_dynamic_sections! 
+          finalize_shared_sections! if plt
+          finalize_got_sections! if got
+        end
         finalize_section_headers!
         @elf
       end
@@ -54,14 +59,18 @@ module Caotral
           vaddr = target.header.addr
           rels.each do |rel|
             rel.body.each do |entry|
-              next unless ALLOW_RELOCATION_TYPES.include?(entry.type)
-              sym = symtab_body[entry.sym]
+              etype = entry.type
+              next unless ALLOW_TYPES.include?(etype)
+              esym = entry.sym
+              sym = symtab_body[esym]
               next if sym.nil?
               target_addr = target == text ? vaddr : target.header.addr
               sym_offset = entry.offset
               sym_addend = entry.addend? ? entry.addend : bytes[sym_offset, 4].unpack1("l<")
-              sym_addr = if sym.shndx == 0
-                           plt.header.addr + 16 * (((got_plt_offsets[entry.sym] - 24) / 8) + 1)
+              sym_addr = if ALLOW_GOT_RELOCATION_TYPES.include?(etype)
+                           got.header.addr + got_offsets.fetch(esym)
+                         elsif sym.shndx == 0
+                           plt.header.addr + 16 * (((got_plt_offsets[esym] - 24) / 8) + 1)
                          elsif sym.shndx >= 0xff00
                            sym.value
                          else
@@ -137,6 +146,17 @@ module Caotral
         rest.each_with_index { |entry, i| entry.replace([plt_addr + 22 + 16 * i].pack("Q<").bytes) }
       end
 
+      def finalize_got_sections!
+        pending_got_relocations.each do |pending|
+          relocation = pending[:relocation]
+          info = (dynsym.index_by_name_offset(pending[:name_offset]) << 32) | REL_TYPES[:AMD64_GLOB_DAT]
+          relocation.set!(
+            offset: got.header.addr + pending[:slot_offset],
+            info:,
+          )
+        end
+      end
+
       def finalize_section_headers!
         symtabndx = @elf.sections.index { |s| s.section_name == ".symtab" }
         names = shstrtab.body
@@ -196,8 +216,11 @@ module Caotral
       def dynamic = @dynamic ||= @elf.find_by_name(".dynamic")
       def rela_dyn = @rela_dyn ||= @elf.find_by_name(".rela.dyn")
       def shstrtab = @shstrtab ||= @elf.find_by_name(".shstrtab")
+      def got = @got ||= @elf.find_by_name(".got")
       def pending_text_relocations = @pending_text_relocations ||= @metadata.fetch(:pending_text_relocations, [])
       def pending_relative_relocations = @pending_relative_relocations ||= @metadata.fetch(:pending_relative_relocations, [])
+      def pending_got_relocations = @pendig_got_relocations ||= @metadata.fetch(:pending_got_relocations, [])
+      def got_offsets = @got_offsets ||= @metadata.fetch(:got_offsets, {})
       def got_plt_offsets = @got_plt_offsets ||= @metadata.fetch(:got_plt_offsets, {})
       def dynamic? = (@shared || @pie)
     end
