@@ -9,6 +9,7 @@ module Caotral
         ".shstrtab" => :strtab,
         ".strtab" => :strtab,
         ".text" => :progbits,
+        ".rodata" => :progbits,
      }.freeze
 
       def self.write!(elf_obj:, output:, debug: false) = new(elf_obj:, output:, debug:).write
@@ -105,7 +106,7 @@ module Caotral
 
       def _addralign(type, section_name)
         case
-        when (type == :progbits && section_name == ".text") || type == :strtab
+        when (type == :progbits && (section_name == ".text") || (section_name == ".rodata")) || type == :strtab
           1
         when type == :symtab
           8
